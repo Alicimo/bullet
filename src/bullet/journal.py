@@ -1,115 +1,136 @@
+import calendar
 from datetime import date, timedelta
 from typing import Any
 
-from .config import DEFAULT_PERIOD_DAYS, MAX_PERIOD_DAYS
+WEEKDAY_NAMES = [calendar.day_name[index] for index in range(7)]
 
 
-def empty_journal(today: date) -> dict[str, Any]:
-    return {
-        "config": {"period_days": DEFAULT_PERIOD_DAYS},
-        "current_period": {"started_on": today.isoformat(), "tasks": []},
-        "archive": [],
-    }
+def empty_journal() -> dict[str, Any]:
+    return {"periods": []}
 
 
-def validate_journal(data: Any, today: date) -> dict[str, Any]:
-    if not isinstance(data, dict):
-        raise ValueError("Journal must be a JSON object.")
-
-    data.setdefault("config", {})
-    if not isinstance(data["config"], dict):
-        raise ValueError("Journal config must be an object.")
-    data["config"].setdefault("period_days", DEFAULT_PERIOD_DAYS)
-
-    data.setdefault("current_period", {"started_on": today.isoformat(), "tasks": []})
-    validate_period(data["current_period"], "current_period")
-
-    data.setdefault("archive", [])
-    if not isinstance(data["archive"], list):
-        raise ValueError("Journal archive must be a list.")
-    for index, period in enumerate(data["archive"], start=1):
-        validate_period(period, f"archive[{index}]")
-
-    return data
+def week_start(day: date) -> date:
+    return day - timedelta(days=day.weekday())
 
 
-def validate_period(period: Any, name: str) -> None:
-    if not isinstance(period, dict):
-        raise ValueError(f"Journal {name} must be an object.")
-    if not isinstance(period.get("started_on"), str):
-        raise ValueError(f"Journal {name}.started_on must be a date string.")
-    try:
-        date.fromisoformat(period["started_on"])
-    except ValueError as error:
-        raise ValueError(f"Journal {name}.started_on is not a valid date.") from error
-    if not isinstance(period.get("tasks"), list):
-        raise ValueError(f"Journal {name}.tasks must be a list.")
-    for index, task in enumerate(period["tasks"], start=1):
-        if not isinstance(task, dict) or not isinstance(task.get("text"), str):
-            raise ValueError(f"Journal {name}.tasks[{index}] is invalid.")
-        if "done" in task and not isinstance(task["done"], bool):
-            raise ValueError(f"Journal {name}.tasks[{index}].done must be a boolean.")
+def iso_week_label(start: date) -> str:
+    iso_year, iso_week, _ = start.isocalendar()
+    return f"{iso_year}-W{iso_week:02d}"
 
 
-def period_days(journal: dict[str, Any]) -> int:
-    value = journal["config"].get("period_days", DEFAULT_PERIOD_DAYS)
-    if type(value) is not int:
-        raise ValueError("Journal config.period_days must be an integer.")
-    if value < 1 or value > MAX_PERIOD_DAYS:
-        raise ValueError(f"Journal config.period_days must be between 1 and {MAX_PERIOD_DAYS}.")
-    return value
+def month_heading(year: int, month: int) -> str:
+    return f"# {calendar.month_name[month]} {year}"
 
 
-def rollover(journal: dict[str, Any], today: date) -> bool:
-    current = journal["current_period"]
-    try:
-        started_on = date.fromisoformat(current["started_on"])
-        ends_on = started_on + timedelta(days=period_days(journal))
-    except OverflowError as error:
-        raise ValueError("Current period end date is out of range.") from error
-    if today < ends_on:
+def week_heading(start: date) -> str:
+    return f"## Week {iso_week_label(start)}: {start.isoformat()}"
+
+
+def day_heading(day: date) -> str:
+    return f"### {WEEKDAY_NAMES[day.weekday()]} {day.isoformat()}"
+
+
+def new_period(start: date, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if start.weekday() != 0:
+        raise ValueError("Period start must be a Monday.")
+
+    days: list[dict[str, Any]] = []
+    for offset in range(7):
+        days.append({"date": start + timedelta(days=offset), "tasks": []})
+
+    if tasks:
+        days[0]["tasks"].extend(tasks)
+
+    return {"start": start, "days": days}
+
+
+def ensure_current_period(journal: dict[str, Any], today: date) -> bool:
+    current_start = week_start(today)
+    if period_for_start(journal, current_start) is not None:
         return False
 
-    move_to_next_period(journal, today)
+    previous = latest_period_before(journal, current_start)
+    carried = incomplete_tasks(previous) if previous is not None else []
+    journal["periods"].append(new_period(current_start, carried))
+    journal["periods"].sort(key=lambda period: period["start"])
     return True
 
 
-def force_rollover(journal: dict[str, Any], today: date) -> None:
-    move_to_next_period(journal, today)
+def current_period(journal: dict[str, Any], today: date) -> dict[str, Any]:
+    period = period_for_start(journal, week_start(today))
+    if period is None:
+        raise ValueError("Current period is missing.")
+    return period
 
 
-def move_to_next_period(journal: dict[str, Any], today: date) -> None:
-    current = journal["current_period"]
-    incomplete = [task for task in current["tasks"] if not task.get("done", False)]
-    journal["archive"].append(current)
-    journal["current_period"] = {
-        "started_on": today.isoformat(),
-        "tasks": [{"text": task["text"], "done": False} for task in incomplete],
-    }
+def period_for_start(journal: dict[str, Any], start: date) -> dict[str, Any] | None:
+    for period in journal["periods"]:
+        if period["start"] == start:
+            return period
+    return None
 
 
-def add_task(journal: dict[str, Any], text: str) -> None:
-    journal["current_period"]["tasks"].append({"text": text, "done": False})
+def latest_period_before(journal: dict[str, Any], start: date) -> dict[str, Any] | None:
+    previous = [period for period in journal["periods"] if period["start"] < start]
+    if not previous:
+        return None
+    return max(previous, key=lambda period: period["start"])
 
 
-def task_at(journal: dict[str, Any], number: int) -> dict[str, Any]:
+def incomplete_tasks(period: dict[str, Any]) -> list[dict[str, Any]]:
+    tasks = []
+    for day in period["days"]:
+        for task in day["tasks"]:
+            if not task["done"]:
+                tasks.append({"text": task["text"], "done": False})
+    return tasks
+
+
+def add_task(journal: dict[str, Any], today: date, text: str) -> None:
+    period = current_period(journal, today)
+    day = day_for_date(period, today)
+    day["tasks"].append({"text": text, "done": False})
+
+
+def day_for_date(period: dict[str, Any], target: date) -> dict[str, Any]:
+    for day in period["days"]:
+        if day["date"] == target:
+            return day
+    raise ValueError(f"Date {target.isoformat()} is not in the current period.")
+
+
+def task_at(journal: dict[str, Any], today: date, number: int) -> dict[str, Any]:
     if type(number) is not int:
         raise ValueError("Task number must be an integer.")
-    tasks = journal["current_period"]["tasks"]
+
+    tasks = list(period_tasks(current_period(journal, today)))
     if number < 1 or number > len(tasks):
         raise ValueError(f"No task #{number}")
     return tasks[number - 1]
 
 
-def format_current(journal: dict[str, Any]) -> str:
-    current = journal["current_period"]
-    lines = [f"Period started {current['started_on']}"]
-    tasks = current["tasks"]
-    if not tasks:
-        lines.append("No tasks yet.")
-        return "\n".join(lines)
+def period_tasks(period: dict[str, Any]) -> list[dict[str, Any]]:
+    tasks = []
+    for day in period["days"]:
+        tasks.extend(day["tasks"])
+    return tasks
 
-    for index, task in enumerate(tasks, start=1):
-        mark = "x" if task.get("done", False) else " "
-        lines.append(f"{index}. [{mark}] {task['text']}")
+
+def format_current(journal: dict[str, Any], today: date) -> str:
+    period = current_period(journal, today)
+    lines = [f"Week {iso_week_label(period['start'])}: {period['start'].isoformat()}"]
+    task_number = 1
+
+    for day in period["days"]:
+        if not day["tasks"]:
+            continue
+        lines.append(day_heading(day["date"]))
+        for task in day["tasks"]:
+            mark = "x" if task["done"] else " "
+            lines.append(f"{task_number}. [{mark}] {task['text']}")
+            task_number += 1
+
+    if task_number == 1:
+        lines.append("No tasks yet.")
+
     return "\n".join(lines)

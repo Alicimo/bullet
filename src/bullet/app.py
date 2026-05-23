@@ -2,67 +2,65 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .config import MAX_PERIOD_DAYS
-from .journal import add_task, force_rollover, format_current, period_days, rollover, task_at
-from .storage import default_data_file, load_journal, save_journal
+from .config import CONFIG_VERSION
+from .journal import (
+    add_task,
+    ensure_current_period,
+    format_current,
+    period_for_start,
+    task_at,
+    week_start,
+)
+from .storage import default_data_dir, ensure_config, load_journal, load_month_journal, save_journal
 
 
 class BulletApp:
     """Core bullet journal application service."""
 
-    def __init__(self, data_file: str | Path | None = None, today: date | None = None) -> None:
-        self.data_file = Path(data_file).expanduser() if data_file else default_data_file()
+    def __init__(self, data_dir: str | Path | None = None, today: date | None = None) -> None:
+        self.data_dir = Path(data_dir).expanduser() if data_dir else default_data_dir()
         self.today = today or date.today()
 
     def add(self, *text: str) -> str:
-        task_text = " ".join(text).strip()
+        raw_text = " ".join(text)
+        if "\n" in raw_text or "\r" in raw_text:
+            raise ValueError("Task text cannot contain newlines.")
+        task_text = raw_text.strip()
         if not task_text:
             raise ValueError("Task text cannot be empty.")
         journal = self._load()
-        add_task(journal, task_text)
+        add_task(journal, self.today, task_text)
         self._save(journal)
-        return format_current(journal)
+        return format_current(journal, self.today)
 
     def list(self) -> str:
-        return format_current(self._load())
+        return format_current(self._load(), self.today)
 
     def done(self, number: int) -> str:
         journal = self._load()
-        task_at(journal, number)["done"] = True
+        task_at(journal, self.today, number)["done"] = True
         self._save(journal)
-        return format_current(journal)
+        return format_current(journal, self.today)
 
     def undone(self, number: int) -> str:
         journal = self._load()
-        task_at(journal, number)["done"] = False
+        task_at(journal, self.today, number)["done"] = False
         self._save(journal)
-        return format_current(journal)
+        return format_current(journal, self.today)
 
-    def rollover(self) -> str:
-        journal = self._load()
-        force_rollover(journal, self.today)
-        self._save(journal)
-        return format_current(journal)
-
-    def config(self, period_days: int | None = None) -> str:
-        journal = self._load()
-        if period_days is not None:
-            if type(period_days) is not int or period_days < 1 or period_days > MAX_PERIOD_DAYS:
-                raise ValueError(f"--period-days must be between 1 and {MAX_PERIOD_DAYS}.")
-            journal["config"]["period_days"] = period_days
-            self._save(journal)
-        return f"period_days = {period_days_value(journal)}"
+    def config(self) -> str:
+        ensure_config(self.data_dir)
+        return f"version = {CONFIG_VERSION}"
 
     def _load(self) -> dict[str, Any]:
-        journal = load_journal(self.data_file, self.today)
-        changed = rollover(journal, self.today)
+        current_start = week_start(self.today)
+        journal = load_month_journal(self.data_dir, current_start)
+        if period_for_start(journal, current_start) is None:
+            journal = load_journal(self.data_dir)
+        changed = ensure_current_period(journal, self.today)
         if changed:
             self._save(journal)
         return journal
 
     def _save(self, journal: dict[str, Any]) -> None:
-        save_journal(self.data_file, journal)
-
-
-def period_days_value(journal: dict[str, Any]) -> int:
-    return period_days(journal)
+        save_journal(self.data_dir, journal)

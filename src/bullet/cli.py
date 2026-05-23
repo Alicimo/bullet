@@ -8,15 +8,15 @@ from .app import BulletApp
 class BulletCli:
     """Fire adapter for bullet journal commands."""
 
-    def __init__(self, data_file: str | None = None) -> None:
-        self.data_file = data_file
+    def __init__(self, data_dir: str | None = None) -> None:
+        self.data_dir = data_dir
 
     def add(self, *text: str) -> str:
-        """Add a task to the current period."""
+        """Add a task to the current week."""
         return self._app().add(*text)
 
     def list(self) -> str:
-        """List the current period."""
+        """List the current week."""
         return self._app().list()
 
     def done(self, number: int) -> str:
@@ -27,16 +27,12 @@ class BulletCli:
         """Mark a task as incomplete."""
         return self._app().undone(number)
 
-    def rollover(self) -> str:
-        """Start a new period now."""
-        return self._app().rollover()
-
-    def config(self, period_days: int | None = None) -> str:
-        """Show or update configuration."""
-        return self._app().config(period_days=period_days)
+    def config(self) -> str:
+        """Show configuration."""
+        return self._app().config()
 
     def _app(self) -> BulletApp:
-        return BulletApp(data_file=self.data_file)
+        return BulletApp(data_dir=self.data_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
