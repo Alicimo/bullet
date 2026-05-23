@@ -14,6 +14,7 @@ A minimal bullet journal CLI for weekly task lists stored as markdown.
 - `bullet.config` holds shared app constants.
 - `bullet.journal` contains pure journal operations and validation.
 - `bullet.storage` owns markdown directory loading and saves.
+- `bullet.presentation` formats journal data for CLI output.
 - `bullet.app` is the core application service.
 - `bullet.cli` is only the Fire adapter and process entrypoint.
 

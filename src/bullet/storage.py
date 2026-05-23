@@ -1,24 +1,33 @@
+import calendar
 import json
 import os
 import re
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from .config import APP_NAME, CONFIG_FILE_NAME, CONFIG_VERSION
-from .journal import (
-    WEEKDAY_NAMES,
-    day_heading,
-    empty_journal,
-    iso_week_label,
-    month_heading,
-    new_period,
-    week_heading,
-)
+from .journal import empty_journal, iso_week_label, new_period
 
 WEEK_HEADING_RE = re.compile(r"^## Week (\d{4}-W\d{2}): (\d{4}-\d{2}-\d{2})$")
 DAY_HEADING_RE = re.compile(r"^### ([A-Za-z]+) (\d{4}-\d{2}-\d{2})$")
 TASK_RE = re.compile(r"^- \[([ x])\] (.+)$")
+WEEKDAY_NAMES = [calendar.day_name[index] for index in range(7)]
+
+
+def month_heading(year: int, month: int) -> str:
+    return f"# {calendar.month_name[month]} {year}"
+
+
+def week_heading(start: date) -> str:
+    return f"## Week {iso_week_label(start)}: {start.isoformat()}"
+
+
+def day_heading(day: date) -> str:
+    return f"### {WEEKDAY_NAMES[day.weekday()]} {day.isoformat()}"
 
 
 def default_data_dir() -> Path:
@@ -33,66 +42,77 @@ def default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / APP_NAME
 
 
-def load_journal(data_dir: Path) -> dict[str, Any]:
-    ensure_config(data_dir)
-    journal = empty_journal()
+class JournalStore:
+    def __init__(self, data_dir: str | Path | None = None) -> None:
+        self.data_dir = Path(data_dir).expanduser() if data_dir else default_data_dir()
 
-    if not data_dir.exists():
+    def load(self) -> dict[str, Any]:
+        self.ensure_config()
+        journal = empty_journal()
+
+        if not self.data_dir.exists():
+            return journal
+
+        for year_dir in sorted(self.data_dir.iterdir()):
+            if not year_dir.is_dir() or not year_dir.name.isdigit():
+                continue
+            for month_file in sorted(year_dir.glob("*.md")):
+                journal["periods"].extend(parse_month_file(month_file))
+
+        journal["periods"].sort(key=lambda period: period["start"])
+        validate_unique_periods(journal)
         return journal
 
-    for year_dir in sorted(data_dir.iterdir()):
-        if not year_dir.is_dir() or not year_dir.name.isdigit():
-            continue
-        for month_file in sorted(year_dir.glob("*.md")):
+    def load_month(self, period_start: date) -> dict[str, Any]:
+        self.ensure_config()
+        journal = empty_journal()
+        month_file = self.path_for_period(period_start)
+        if month_file.exists():
             journal["periods"].extend(parse_month_file(month_file))
+        validate_unique_periods(journal)
+        return journal
 
-    journal["periods"].sort(key=lambda period: period["start"])
-    validate_unique_periods(journal)
-    return journal
+    def save(self, journal: dict[str, Any]) -> None:
+        self.ensure_config()
+        grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        for period in journal["periods"]:
+            start = period["start"]
+            grouped.setdefault((start.year, start.month), []).append(period)
 
+        for (year, month), periods in grouped.items():
+            month_file = self.data_dir / str(year) / f"{month:02d}.md"
+            month_file.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(month_file, render_month(year, month, periods))
 
-def load_month_journal(data_dir: Path, period_start: date) -> dict[str, Any]:
-    ensure_config(data_dir)
-    journal = empty_journal()
-    month_file = path_for_period(data_dir, period_start)
-    if month_file.exists():
-        journal["periods"].extend(parse_month_file(month_file))
-    validate_unique_periods(journal)
-    return journal
+    def path_for_period(self, period_start: date) -> Path:
+        return self.data_dir / str(period_start.year) / f"{period_start.month:02d}.md"
 
+    def ensure_config(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        config_file = self.data_dir / CONFIG_FILE_NAME
+        if not config_file.exists():
+            write_text_atomic(config_file, json.dumps({"version": CONFIG_VERSION}, indent=2) + "\n")
+            return
 
-def save_journal(data_dir: Path, journal: dict[str, Any]) -> None:
-    ensure_config(data_dir)
-    grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
-    for period in journal["periods"]:
-        start = period["start"]
-        grouped.setdefault((start.year, start.month), []).append(period)
+        try:
+            config = json.loads(config_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Could not parse config JSON: {config_file}") from error
+        if config != {"version": CONFIG_VERSION}:
+            raise ValueError(f"Unsupported config file: {config_file}")
 
-    for (year, month), periods in grouped.items():
-        month_file = data_dir / str(year) / f"{month:02d}.md"
-        month_file.parent.mkdir(parents=True, exist_ok=True)
-        month_file.write_text(render_month(year, month, periods), encoding="utf-8")
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        import fcntl
 
-
-def path_for_period(data_dir: Path, period_start: date) -> Path:
-    return data_dir / str(period_start.year) / f"{period_start.month:02d}.md"
-
-
-def ensure_config(data_dir: Path) -> None:
-    data_dir.mkdir(parents=True, exist_ok=True)
-    config_file = data_dir / CONFIG_FILE_NAME
-    if not config_file.exists():
-        config_file.write_text(
-            json.dumps({"version": CONFIG_VERSION}, indent=2) + "\n", encoding="utf-8"
-        )
-        return
-
-    try:
-        config = json.loads(config_file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Could not parse config JSON: {config_file}") from error
-    if config != {"version": CONFIG_VERSION}:
-        raise ValueError(f"Unsupported config file: {config_file}")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        lock_file = self.data_dir / ".bullet.lock"
+        with lock_file.open("a", encoding="utf-8") as file:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(file.fileno(), fcntl.LOCK_UN)
 
 
 def parse_month_file(month_file: Path) -> list[dict[str, Any]]:
@@ -190,6 +210,36 @@ def render_month(year: int, month: int, periods: list[dict[str, Any]]) -> str:
                 lines.append(f"- [{mark}] {task['text']}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temp_path = Path(file.name)
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        temp_path.replace(path)
+        fsync_directory(path.parent)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
+
+
+def fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def skip_blank(lines: list[str], index: int) -> int:

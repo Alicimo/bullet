@@ -1,8 +1,5 @@
-import calendar
 from datetime import date, timedelta
 from typing import Any
-
-WEEKDAY_NAMES = [calendar.day_name[index] for index in range(7)]
 
 
 def empty_journal() -> dict[str, Any]:
@@ -16,18 +13,6 @@ def week_start(day: date) -> date:
 def iso_week_label(start: date) -> str:
     iso_year, iso_week, _ = start.isocalendar()
     return f"{iso_year}-W{iso_week:02d}"
-
-
-def month_heading(year: int, month: int) -> str:
-    return f"# {calendar.month_name[month]} {year}"
-
-
-def week_heading(start: date) -> str:
-    return f"## Week {iso_week_label(start)}: {start.isoformat()}"
-
-
-def day_heading(day: date) -> str:
-    return f"### {WEEKDAY_NAMES[day.weekday()]} {day.isoformat()}"
 
 
 def new_period(start: date, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -114,23 +99,3 @@ def period_tasks(period: dict[str, Any]) -> list[dict[str, Any]]:
     for day in period["days"]:
         tasks.extend(day["tasks"])
     return tasks
-
-
-def format_current(journal: dict[str, Any], today: date) -> str:
-    period = current_period(journal, today)
-    lines = [f"Week {iso_week_label(period['start'])}: {period['start'].isoformat()}"]
-    task_number = 1
-
-    for day in period["days"]:
-        if not day["tasks"]:
-            continue
-        lines.append(day_heading(day["date"]))
-        for task in day["tasks"]:
-            mark = "x" if task["done"] else " "
-            lines.append(f"{task_number}. [{mark}] {task['text']}")
-            task_number += 1
-
-    if task_number == 1:
-        lines.append("No tasks yet.")
-
-    return "\n".join(lines)
